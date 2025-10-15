@@ -100,6 +100,13 @@ int OnInit()
 {
    Print("Initializing MultiMA Expert Advisor...");
 
+   // التحقق من أن WebRequest مسموح
+   if(!TerminalInfoInteger(TERMINAL_TRADE_ALLOWED))
+   {
+      Print("WebRequest not allowed - Check 'Allow WebRequest' in EA properties");
+      EnableTelegramAlerts = false;
+   }
+
    // Initialize indicators
    if(!InitializeIndicators())
    {
@@ -406,16 +413,28 @@ void ManagePositions()
 //+------------------------------------------------------------------+
 void ManagePartialClose(ulong ticket, double volume, double openPrice, double currentPrice)
 {
-   if(PositionGetInteger(POSITION_TYPE) == POSITION_TYPE_BUY && currentPrice >= currentTP1)
+   if(PositionGetInteger(POSITION_TYPE) == POSITION_TYPE_BUY)
    {
-      if(volume >= FixedLots * 0.4 && !CheckPartialCloseDone(ticket, "TP1"))
+      if(currentPrice >= currentTP1 && volume >= FixedLots * 0.4 && !CheckPartialCloseDone(ticket, "TP1"))
       {
-         trade.PositionClosePartial(ticket, FixedLots * 0.4);
-         SetPartialCloseDone(ticket, "TP1");
-         SendAlert("Partial Close TP1 for ticket: " + IntegerToString(ticket));
+         if(PositionClosePartial(ticket, FixedLots * 0.4))
+         {
+            SetPartialCloseDone(ticket, "TP1");
+            SendAlert("Partial Close TP1 for ticket: " + IntegerToString(ticket));
+         }
       }
    }
-   // Add similar logic for sell positions and other TP levels
+   else if(PositionGetInteger(POSITION_TYPE) == POSITION_TYPE_SELL)
+   {
+      if(currentPrice <= currentTP1 && volume >= FixedLots * 0.4 && !CheckPartialCloseDone(ticket, "TP1"))
+      {
+         if(PositionClosePartial(ticket, FixedLots * 0.4))
+         {
+            SetPartialCloseDone(ticket, "TP1");
+            SendAlert("Partial Close TP1 for ticket: " + IntegerToString(ticket));
+         }
+      }
+   }
 }
 
 //+------------------------------------------------------------------+
@@ -707,7 +726,6 @@ bool CheckPartialCloseDone(ulong ticket, string level)
 {
    return ObjectFind(0, "Partial_" + IntegerToString(ticket) + "_" + level) >= 0;
 }
-
 //+------------------------------------------------------------------+
 //| Set Partial Close Done Flag                                      |
 //+------------------------------------------------------------------+
@@ -715,7 +733,11 @@ void SetPartialCloseDone(ulong ticket, string level)
 {
    string name = "Partial_" + IntegerToString(ticket) + "_" + level;
    ObjectCreate(0, name, OBJ_LABEL, 0, TimeCurrent(), 0);
+   ObjectSetInteger(0, name, OBJPROP_CORNER, CORNER_RIGHT_UPPER);
+   ObjectSetInteger(0, name, OBJPROP_XDISTANCE, 10);
+   ObjectSetInteger(0, name, OBJPROP_YDISTANCE, 50);
    ObjectSetString(0, name, OBJPROP_TEXT, "X");
+   ObjectSetInteger(0, name, OBJPROP_FONTSIZE, 8);
 }
 
 //+------------------------------------------------------------------+
@@ -740,4 +762,33 @@ void OnTradeTransaction(const MqlTradeTransaction &trans,
       }
    }
 }
+
 //+------------------------------------------------------------------+
+//+------------------------------------------------------------------+
+//| Close Partial Position                                           |
+//+------------------------------------------------------------------+
+bool PositionClosePartial(ulong ticket, double volume)
+{
+   MqlTradeRequest request = {};
+   MqlTradeResult result = {};
+
+   request.action = TRADE_ACTION_DEAL;
+   request.position = ticket;
+   request.symbol = _Symbol;
+   request.volume = NormalizeDouble(volume, 2);
+   request.type = (PositionGetInteger(POSITION_TYPE) == POSITION_TYPE_BUY) ? ORDER_TYPE_SELL : ORDER_TYPE_BUY;
+   request.price = (request.type == ORDER_TYPE_SELL) ? SymbolInfoDouble(_Symbol, SYMBOL_BID) : SymbolInfoDouble(_Symbol, SYMBOL_ASK);
+   request.deviation = 10;
+   request.magic = trade.GetExpertMagicNumber();
+
+   if(OrderSend(request, result))
+   {
+      Print("Partial close executed: ", volume, " lots");
+      return true;
+   }
+   else
+   {
+      Print("Partial close failed: ", GetLastError());
+      return false;
+   }
+}
